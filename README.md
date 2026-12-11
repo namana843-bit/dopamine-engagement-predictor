@@ -1,191 +1,136 @@
 # Dopamine-proxy engagement predictor
 
-Give it a video's title, description, transcript and/or a YouTube URL. It returns a 0-100 score for how likely the video is to earn engagement, the features that pushed the score, and what to change before posting.
+Give it a video's title, description, transcript and/or a YouTube URL. It returns a 0-100 score for how likely the video is to beat its own channel's usual engagement, the features that pushed the score, and what to change before posting.
 
-**It is not a measurement of dopamine, or of anything happening in a viewer's brain.** "Dopamine" here is shorthand for the loop that turns a viewer into a commenter. The score is anchored to real YouTube numbers rather than invented weights, and it prints the anchors, including where they are weak (AUC 0.62).
-
-## The loop this tool is built around
-
-This is the model the features come from, so you can compare it against the one you had in mind:
-
-1. **Arousal.** Emotional intensity is what makes a viewer act rather than watch: anger, outrage, fear, disgust, awe, and the pleasure of being right. Flat, calm content gets watched and forgotten.
-2. **A reason to reply.** Arousal alone is not enough; the viewer needs somewhere to put it. A strong claim invites correction, us-vs-them framing turns a comment into taking sides, a callout invites a defence, a question invites an answer. Curiosity gets a click; conflict gets a comment.
-3. **The comment.** A comment is the cheapest public action a viewer can take, so it is the first engagement signal a video earns.
-4. **The reply and the notification.** Your reply, or someone disagreeing, pulls the commenter back. Reply threads are where arguments happen, and arguments are cheap, self-sustaining engagement.
-5. **Velocity.** Early comments and likes tell the platform the video is worth testing on more people. That is the distribution step, and it is why the first hour matters more than the hundredth.
-6. **Social proof, then more arousal.** Visible comment counts make the next viewer more likely to comment too, which closes the loop.
-
-The honest part: steps 5 and 6 are the ones that actually decide reach, and they are the ones a public API cannot see (no impressions, no click-through, no retention). So this tool scores the parts it can see, the packaging (step 1-2) and the wording (step 2), and it measures the outcome as likes + comments per view. That is a proxy for the loop, not the loop itself.
+It is a proxy for engagement (likes, comments, and by extension retention). It does not measure dopamine or anything happening in a viewer's brain, and the README says exactly how weak the signal is further down.
 
 ```
-Score: 45/100
-Source: YouTube Data API v3
-Blend: metadata only (no transcript given)
-  fitted metadata probability: 0.45   transcript rules: n/a
-
-What pushed the fitted score (standardised contribution):
-  - video duration: -0.274 (this video: 32s)
-  - a link in the description: -0.237 (this video: 0)
-  + number of tags: +0.156 (this video: 0)
-  + a call to action in the description: +0.107 (this video: 0)
-  + description length: +0.087 (this video: 484 chars)
-  - curiosity words in the title: -0.072 (this video: 0)
-
-What to change:
-  - Add a link in the description: the fitted weight is +0.16, so its absence costs you.
-  - Curiosity words in the title: 0 vs a sample average of 0.052, and the fitted weight is positive (+0.09). There is room to add.
-  ...
+python dopamine_predictor.py --url https://youtu.be/VIDEO_ID
+python dopamine_predictor.py --title "..." --description "..." --transcript-file script.txt --duration 48
+python dopamine_predictor.py --title "..." --json
 ```
 
-## Quick start
+Python 3.8+, standard library only. Nothing to install.
 
-Python 3.9+. Standard library only, nothing to install.
+## What the score means
 
-```bash
-# a video that is already on YouTube (needs a free YouTube Data API key)
-export YOUTUBE_API_KEY=...
-python dopamine_predictor.py --url "https://www.youtube.com/watch?v=VIDEO_ID"
+The model predicts one thing: **does this video beat the median engagement of its own channel** (engagement = (likes + comments) / views). That is the question a creator actually has. Absolute numbers mostly measure audience size: 40,000 views is a hit for a small channel and a flop for MrBeast.
 
-# a draft, before you post it
-python dopamine_predictor.py \
-  --title "Why your SIP is losing to inflation" \
-  --description "Comment below with your take. Subscribe for weekly data videos." \
-  --transcript-file example_transcript.txt \
-  --duration 48
+So `Score: 63` means: the model puts this video at roughly a 63% chance of beating what this channel usually gets. 50 is a coin flip. The useful range in practice is about 25-80; treat the score as a checklist with a number attached, not a forecast.
 
-# machine-readable
-python dopamine_predictor.py --url ... --json
-```
+## The loop the model is trying to capture
 
-Without a key, `--url` still works through YouTube's public oEmbed endpoint, but it only sees the title, so description features are skipped and the output says so.
+Dopamine is the anticipation signal, not the reward: the feeling of *almost* getting the answer. Video that keeps that anticipation alive gets watched; video that resolves it early loses the viewer. Four things keep it alive, and all four are measurable in the title, the description and the first minute of speech:
 
-**Getting a key:** Google Cloud console, create a project, enable **YouTube Data API v3**, Credentials, API key. It is free: 10,000 units a day, and scoring one video costs 1 unit. Keep it in the environment variable; it is never written into the repo.
+1. **Open loops.** A promise made early ("the third one is why you are still broke") and paid off late. Measured as open-loop phrases per 100 words and where the payoff lands.
+2. **Arousal.** Anger, outrage and disgust are the highest-arousal emotions available, and high arousal is what turns a passive viewer into a commenter. Measured as outrage-word density, callouts, and absolute claims.
+3. **Tribal framing.** "They" against "us" makes commenting an act of taking sides. Measured as in-group/out-group word density.
+4. **An explicit invitation.** Arousal plus a question the viewer can answer in one line is what produces replies, and replies are what the algorithm reads as a live conversation. Measured as whether the video asks for a reply, and where.
 
-## What the score is made of
+The honest caveat: arousal also buys hostility and moderation problems, and the measured effect of each of these is small. The score ranks videos against each other; it does not tell you a video will go viral.
 
-Two parts, kept separate, both printed:
+## How it is calibrated
 
-| Part | Weight in the final score | Where the weights come from |
+Nothing in the score is a hand-picked weight. Two models are fitted by `train.py` on real YouTube data, and both live in `model.json`.
+
+**Data.** `collect.py` pulls public stats through the YouTube Data API v3 (free quota, no billing): 200 recent videos each from 15 channels across finance, Indian finance, AI/tech, business, health/fitness, education and entertainment, plus the owner's own channel. 2,866 videos collected; 1,966 usable after filters (500+ views, 30-730 days old, known likes, known duration, channel has 20+ usable videos). `fetch_transcripts.py` then reads captions for 12 recent videos per channel: 161 transcripts captured, 150 usable.
+
+**Label.** 1 when a video's (likes + comments) / views beats the median of *its own channel*, 0 otherwise. Judging each video against its own channel is what stops the model from learning "which channel is this" instead of "which video is good".
+
+**Models.**
+
+- `metadata`: 22 features from title, description, tags and duration (length, numbers, questions, curiosity and emotion wording, caps, hashtags, chapters, links, outrage/us-vs-them/absolute-claim density, callout phrases, reply invitation, Shorts flag).
+- `combined`: the same 22 plus 19 transcript measures (hook type, speaking pace, questions per 100 words, open loops, curiosity/emotion/outrage/us-vs-them/absolute-claim density, callout and contested-term density, reply invitation, CTA position, payoff position, pattern interrupts per minute, second-person density, length).
+
+Both are ridge-penalised logistic regressions fitted with IRLS in plain Python. The ridge strength is picked by cross-validation inside the training run.
+
+**Cross-validation.** 5-fold, twice: random folds, and folds that keep every video of a channel together. The second is the honest number, because it asks whether the model works on a creator it has never seen.
+
+## Results (v2, December 2026)
+
+| model | rows | CV AUC (random folds) | CV AUC (unseen channels) |
+|---|---|---|---|
+| metadata only | 1,966 | 0.558 | 0.506 |
+| transcript only (fitted) | 150 | 0.695 | 0.691 |
+| metadata + transcript (fitted) | 150 | **0.738** | **0.716** |
+
+Baselines and comparisons on the same rows:
+
+| comparison | AUC | reading |
 |---|---|---|
-| Metadata (title, description, tags, duration) | 70% | **Fitted** by logistic regression on real videos and their real like/comment counts |
-| Transcript (hook, pace, questions, open loops, curiosity, payoff, interrupts, CTA, arousal, debate triggers) | 30% | **Rules** written by hand. Not fitted, because there is no free transcript source at this scale |
+| v1 hand-written transcript rules, same 150 rows | 0.523 | barely better than a coin flip |
+| v1 shipped model (metadata, applied unchanged to the new rows) | 0.547 | no better than the refit on unseen channels |
+| metadata refit, same 150 rows | 0.708 | |
+| metadata + transcript vs metadata, paired bootstrap 95% CI | -0.03 to +0.10 | the transcript layer's edge is **not** distinguishable from noise |
 
-No transcript given means the score is metadata only, and the output says `metadata only (no transcript given)`. The blend weights sit at the top of the scoring section of `dopamine_predictor.py`.
+Per sector (channel-grouped predictions, so no channel is scored by a model that saw it):
 
-### Metadata features (fitted)
+| sector | videos | metadata AUC | transcript+metadata AUC |
+|---|---|---|---|
+| finance | 239 / 22 | 0.492 | 0.778 |
+| finance-india | 327 / 13 | 0.452 | 0.000 |
+| ai-tech | 329 / 23 | 0.509 | 0.500 |
+| business | 279 / 24 | 0.503 | 0.692 |
+| health-fitness | 287 / 24 | 0.509 | 0.524 |
+| education | 266 / 22 | 0.570 | 0.714 |
+| entertainment | 239 / 22 | 0.484 | 0.790 |
 
-Packaging and wording, all counted from text: `title_words`, `title_has_number`, `title_has_question`, `title_has_you`, `title_curiosity`, `title_emotion`, `title_caps_word`, `title_colon`, `title_len`, `desc_log_len`, `desc_cta`, `desc_hashtags`, `desc_chapters`, `desc_link`, `tags_count`, `log_duration`, `is_short`, plus the arousal and debate set: `title_outrage`, `title_us_vs_them`, `title_strong_claim`, `title_callout`, `desc_debate_invite`.
+Read that table with both hands on the wheel. The metadata model has no per-sector signal at all. The transcript model looks positive in four of seven sectors, but each sector has about 20 transcript rows from two channels, so a single channel can move a cell; `finance-india` at 0.000 is a degenerate cell (13 rows, one channel in the held-out fold) and is not evidence of anything.
 
-Fitted weights, standardised, largest first. Sign is the direction of the association with engagement **in this sample**:
+### What changed from v1, and what did not
 
-| Feature | Weight | Sample mean |
-|---|---|---|
-| `desc_log_len` | -0.308 | 6.74 |
-| `log_duration` | +0.170 | 6.04 |
-| `desc_link` | +0.157 | 0.70 |
-| `title_len` | -0.135 | 60.17 |
-| `title_words` | -0.134 | 10.27 |
-| `tags_count` | -0.130 | 12.66 |
-| `desc_cta` | -0.119 | 0.45 |
-| `title_has_question` | -0.116 | 0.17 |
-| `title_curiosity` | +0.094 | 0.05 |
-| `title_emotion` | -0.065 | 0.02 |
-| `desc_chapters` | -0.062 | 0.28 |
-| `desc_hashtags` | +0.053 | 4.70 |
-| `title_has_number` | -0.052 | 0.51 |
-| `title_outrage` | **+0.052** | 0.001 |
-| `title_callout` | **+0.045** | 0.003 |
-| `title_us_vs_them` | **+0.033** | 0.010 |
-| `is_short` | -0.026 | 0.17 |
-| `title_colon` | -0.023 | 0.42 |
-| `title_strong_claim` | **+0.016** | 0.011 |
-| `desc_debate_invite` | **+0.014** | 0.04 |
-| `title_has_you` | -0.002 | 0.23 |
-| `title_caps_word` | +0.001 | 0.30 |
+- **The transcript layer is now fitted, and it is better.** v1 scored transcripts with hand-picked weights on hand-made sub-scores: 0.523 on these rows. The fitted version scores 0.695 on the same rows. That is the one clear win.
+- **The metadata model did not get better.** v1 reported 0.617 CV AUC. That number came from a label that split videos by *format* (Short vs long) rather than by channel, so it partly rewarded "being a long video on a big channel". With the same rows and the v1 label, the refit scores 0.662; with the honest within-channel label it drops to 0.558 random and 0.506 on unseen channels. The bigger dataset did not rescue it. On unseen channels the metadata model is a coin flip.
+- **Transcripts carry the signal that metadata does not.** Fitted transcript measures alone reach 0.691 on unseen channels, where metadata reaches 0.506.
+- **The combined model's lead over metadata is not significant.** The paired bootstrap interval on the difference straddles zero. With 150 transcripts and 41 features that is expected; it is reported as it is rather than dressed up.
 
-Read those honestly:
+### Checks against the obvious confounds
 
-- **Every arousal and debate signal has a positive weight**, which is what the loop above predicts: outrage words, callouts, us-vs-them framing, absolute claims and an explicit invitation to reply all point the same way. They are small, and adding them moved cross-validated AUC from 0.620 to 0.617, i.e. not at all. In the titles that rank in this sample they are rare (means of 0.1-1%), so there is not much of them to learn from, and the sample is search results rather than the argument-heavy corners of YouTube.
-- A negative weight on `title_has_question` does not mean questions are bad. In this sample, question titles are mostly broad "how to X" tutorials, which pull broad-but-shallow views.
-- These are correlations across many channels, confounded by channel size, topic and audience. Nothing here is a causal effect.
+- **Recency.** The transcript sample is the 12 most recent eligible videos per channel, not a random draw. If recent videos simply performed better, the transcript model would be picking up recency. They do not: recency rank within a channel scores 0.372 against the label on all rows (0.417 on the transcript rows), i.e. older videos are more likely to be above the channel median. The sample bias works against the model, not for it.
+- **Views are never a feature.** Views are the denominator of the label and are not known before publishing, so they are excluded from both models.
+- **Heavy ridge.** The cross-validation keeps choosing strong regularisation (l2 = 0.3-1.0) for the transcript model. That is what a weak, diffuse signal looks like: with more data it should be able to take sharper weights.
 
-### Transcript rules (not fitted)
+## Limits, stated plainly
 
-Each sub-score is 0-1 and prints its reason. Weights are normalised, so they only need to be relatively right:
-
-| Signal | Weight | What it looks for |
-|---|---|---|
-| `hook` | 0.18 | First sentence: a question, a concrete number, or a short direct line. Penalised for "hey guys, welcome back" filler or a first sentence over 28 words |
-| `pace` | 0.10 | Words per second against a target (3.8 for Shorts, 2.9 for long video) |
-| `open_loops` | 0.11 | "but here's the thing", "stay till the end", "the catch", "you won't believe" |
-| `curiosity` | 0.10 | Curiosity and emotion words per 100 words |
-| `payoff` | 0.09 | Where the payoff lands: best around 55-92% through, worse if the answer arrives in the first half |
-| `outrage` | 0.08 | Anger, disgust and outrage words per 100 words |
-| `questions` | 0.07 | Question marks per 100 words, sweet spot around 1.5-3 |
-| `us_vs_them` | 0.06 | In-group / out-group words: they, them, elites, banks, gurus, us, we |
-| `interrupts` | 0.06 | "but", "however", "actually", "wait", "suddenly" per minute |
-| `cta` | 0.05 | A call to action, and whether it comes late rather than in the first ten seconds |
-| `strong_claims` | 0.05 | Absolutes that invite correction: never, always, nobody, guaranteed, impossible |
-| `controversy` | 0.04 | Callouts plus contested terms: wrong, overrated, scam, worst, vs, debate |
-| `reply_invite` | 0.01 | "comment below", "prove me wrong", "do you agree", "which side" |
-
-When arousal signals run high the output also prints a caution: anger and conflict lift comments, and they also invite hostile replies and can put monetisation at risk. That is a deliberate part of the tool, not a footnote.
-
-The lexicons are in the word-list section of `dopamine_predictor.py`; the rules are in the feature-extraction section. Small enough to read and argue with.
-
-## How it was calibrated
-
-1. **Collected** 4,244 public videos with `collect.py` through the YouTube Data API: 67 videos from the `@100aMonth` channel plus 57 search queries around investing, personal finance and general "how to" topics, 50 results each, keeping views, likes, comments, duration, title, description and tag count.
-2. **Filtered** to videos with at least 500 views, 30 to 730 days old, a known like count and a known duration: **1,893 usable videos**. The age window stops engagement rate from depending mostly on how long a video has been collecting.
-3. **Labelled** each video 1 if `(likes + comments) / views` beat the median of videos of the same format, else 0. Sample medians: **1.85% for Shorts (65s or less)**, **2.67% for long videos**. Format is split because the two have different baselines and mixing them would teach the model that duration is the whole story.
-4. **Fitted** a ridge-penalised logistic regression on the standardised metadata features, in plain Python (IRLS, no numpy, no scikit-learn).
-5. **Cross-validated** with 5 folds: **AUC 0.617** (folds 0.625, 0.589, 0.600, 0.626, 0.642). Base rate 0.50 by construction. In-sample AUC 0.643, so it is not badly overfit, and it is not strong either.
-
-`model.json` records the row count, fold AUCs, base rate, training time and the SHA-256 prefix of the dataset it was fitted on, so any score traces back to the data behind it.
-
-Reproduce:
-
-```bash
-export YOUTUBE_API_KEY=...
-python collect.py --channel @100aMonth --out videos_dataset.csv
-python collect.py --channel "" --queries queries_extra.txt --append --out videos_dataset.csv
-python collect.py --channel "" --queries queries_extra2.txt --append --out videos_dataset.csv
-python train.py --data videos_dataset.csv --out model.json
-python -m unittest tests
-```
-
-`videos_dataset.csv` (4,244 rows of public metadata) ships with the repo, so training can be re-run without spending quota.
-
-## Honest limits
-
-- **The signal is weak.** AUC 0.617 means the model tells a high-engagement video from a low one about 62 times in 100; a coin flip gets 50. It is a checklist with a number attached, not a forecast.
-- **It cannot see retention.** Watch time and average view duration are the real measures, and YouTube exposes them only to the channel owner through YouTube Analytics. Likes plus comments per view is the closest public stand-in and it is not the same thing.
-- **The arousal findings are thin.** The weights point the way the loop predicts, but the sample is search-ranked titles where outrage wording is rare, so this is a hint, not a measurement.
-- **Correlation, not causation.** Every weight is "videos that look like this did better in this sample", not "do this and you will".
-- **The sample is search results**: English, finance and general how-to, skewing to videos that rank.
-- **Channel size and audience are not features.** Two channels are compared on packaging alone, which makes it usable for a draft and blind to the audience you already have.
-- **The transcript layer is not calibrated.** Documented rules with hand-picked weights. Arguable, not validated.
-- **No audio, no visuals, no thumbnail, no retention curve.** Those matter and are simply absent.
-- **One snapshot in time.** Engagement rates drift, so retrain periodically; `model.json` carries its date.
-
-What would make it materially better, in order: your own YouTube Analytics retention curves (only you can export them), transcripts for a few hundred videos so the transcript weights can be fitted instead of assumed, and a loop that records the score before posting and the real numbers after, so it retrains on your own channel.
+- The transcript model rests on 150 videos. Every transcript number above has a wide confidence interval; the honest summary is "promising, not established".
+- Only two channels per sector. Cross-sector claims are indicative at best.
+- Transcripts come from YouTube's own caption tracks, and only for videos that have them (150 of 167 attempted). Talking-head content is over-represented relative to silent or music-led video.
+- The model cannot see the two things that matter most and are not public: your own retention curve and click-through rate. Those live in YouTube Analytics, and a model tuned on them will beat this one.
+- The model says nothing about whether a video is *good*. It ranks videos by how much engagement they are likely to pull relative to their channel.
 
 ## Files
 
+| file | what it does |
+|---|---|
+| `dopamine_predictor.py` | the tool: features, model, scoring, advice, CLI |
+| `model.json` | the fitted models (v2) |
+| `model_v1.json` | the v1 model, kept so `train.py --compare` can score it on the same rows |
+| `collect.py` | pulls video stats for the channels in `channels.csv` |
+| `fetch_transcripts.py` | reads caption tracks with `yt-dlp` (needs a network YouTube does not block) |
+| `split_transcripts.py` | turns a raw caption capture into one text file per video |
+| `train.py` | fits both models, runs the cross-validation, writes `model.json` |
+| `tests.py` | unit tests: `python3 -m unittest tests` |
+| `channels.csv` | the channels the models are fitted on, with sector |
+
+To refit from scratch:
+
 ```
-dopamine_predictor.py   the tool: features, model, scoring, advice, CLI
-model.json              the fitted weights
-collect.py              pull real video stats with the YouTube Data API
-train.py                build the dataset, fit, cross-validate, write model.json
-tests.py                unit tests for features, transcript rules and scoring
-videos_dataset.csv      the calibration dataset (public metadata)
-queries_extra.txt       the search queries used for the sample
-queries_extra2.txt      more of the same
-example_transcript.txt  a made-up transcript that exercises the transcript rules
+export YOUTUBE_API_KEY=...            # free key, YouTube Data API v3
+python collect.py --channels channels.csv --per-channel 200 --out data/videos.csv
+python fetch_transcripts.py --data data/videos.csv --per-channel 12 --out data/transcripts
+python train.py --data data/videos.csv --transcripts data/transcripts --out model.json
 ```
 
-## Notes
+Note on captions: `fetch_transcripts.py` shells out to `yt-dlp`, which YouTube rate-limits hard from datacenter IPs ("Sign in to confirm you're not a bot"). When that happens the transcripts for this run were captured through a real browser session instead, then flattened with `split_transcripts.py`; the data that produced `model.json` is the same either way.
 
-- The API key is read from `YOUTUBE_API_KEY` and never stored in the repo; `.env` is git-ignored.
-- Scoring one video costs 1 unit of the free 10,000-a-day quota; collecting a fresh sample this size costs roughly 6,000 units.
-- The `--url` path only reads public metadata. It never posts, edits or deletes anything on YouTube.
+## Using it before you post
+
+```
+python dopamine_predictor.py --title "Why your SIP is losing to inflation" \
+    --description "We compare 20 years of SIP returns with inflation." \
+    --transcript-file script.txt --duration 48
+```
+
+The output lists the measures that pushed the score, with this video's value next to the sample average, then a short list of changes tied to the fitted weights. Advice follows the sign of the weight, so it stays honest when the model is retrained: if a signal flips in the data, the advice flips with it.
+
+`--json` gives the same thing as machine-readable output, including every feature contribution and every transcript measure.
